@@ -14,7 +14,6 @@ const SUPPORTED_NATIVE_TARGETS = new Set([
   "darwin-x64",
   "linux-arm64",
   "linux-x64",
-  "win32-arm64",
   "win32-x64",
 ]);
 
@@ -42,7 +41,17 @@ function candidatePaths(): string[] {
     SUPPORTED_NATIVE_TARGETS.has(tag)
       ? path.join(root, "prebuilds", tag, "cortext.node")
       : null,
-    // Dev: monorepo sibling checkout (augmem/cortext/bindings/javascript)
+    // Dev: sibling core checkout (augmem/cortext.cpp or legacy augmem/cortext)
+    path.join(
+      root,
+      "..",
+      "cortext.cpp",
+      "bindings",
+      "javascript",
+      "prebuilds",
+      tag,
+      "cortext.node"
+    ),
     path.join(
       root,
       "..",
@@ -54,6 +63,25 @@ function candidatePaths(): string[] {
       "cortext.node"
     ),
     path.join(root, "cortext.node"),
+    path.join(
+      root,
+      "..",
+      "cortext.cpp",
+      "build",
+      "ffi",
+      "node",
+      "cortext.node"
+    ),
+    path.join(
+      root,
+      "..",
+      "cortext.cpp",
+      "build",
+      "ffi-release",
+      "ffi",
+      "node",
+      "cortext.node"
+    ),
     path.join(
       root,
       "..",

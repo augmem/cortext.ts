@@ -10,10 +10,10 @@ import type { NativeCortextConstructor } from "./types.js";
 
 export { Cortext } from "./cortext.js";
 export {
-  defaultAistModelPath,
-  ensureDefaultAistModelPathSync,
+  defaultModelPath,
+  ensureDefaultModelPathSync,
   ensureDefaultAssets,
-  lateInteractionModelPath,
+  mmprojModelPath,
   modelCacheDir,
 } from "./model-bootstrap.js";
 export {

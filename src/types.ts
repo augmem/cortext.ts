@@ -4,9 +4,6 @@ export interface CortextConfig {
   sensitivity?: number;
   stability?: number;
   affectInterrupt?: boolean;
-  affectRetrieval?: boolean;
-  reinforcementEnabled?: boolean;
-  sequentialEdgesEnabled?: boolean;
   signalFilterAudioEnabled?: boolean;
   signalFilterImageEnabled?: boolean;
   signalFilterTextEnabled?: boolean;
@@ -41,11 +38,12 @@ export interface CortextMemory {
   mimetype?: string;
   /** Every signal payload of the memory, each with its own MIME type. */
   content?: CortextMemoryContent[];
+  retrieved_count?: number;
+  used_count?: number;
   relevance?: number;
-  composite_score?: number;
   salience?: number;
-  contradiction?: number;
-  usage_count?: number;
+  arousal?: number;
+  composite_score?: number;
   [key: string]: unknown;
 }
 

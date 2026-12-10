@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Collect the six matrix outputs and write a provenance-bearing manifest.
+ * Collect the five matrix outputs and write a provenance-bearing manifest.
  * Only cortext.node files are copied; the C++/N-API source remains owned by
  * augmem/cortext.cpp and is never vendored into this repository.
  *

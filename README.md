@@ -7,11 +7,11 @@ This repository is the language-binding home for Node.js — the sibling of
 [`cortext.go`](https://github.com/augmem/cortext.go). It publishes the npm
 package **`@augmem/cortext`**.
 
-Binding **2.0.0** tracks the Cortext native API and release assets at
-[`augmem/cortext.cpp@v2.0.0`](https://github.com/augmem/cortext.cpp/tree/v2.0.0)
-(engine v5). The native addon must be built from that same core tag; this
-wrapper does not provide a compatibility fallback for older addons, which do
-not read the evidence-budget or reference-time options.
+Binding **3.0.0** tracks the Cortext native API and release assets at
+[`augmem/cortext.cpp@v3.0.0`](https://github.com/augmem/cortext.cpp/tree/v3.0.0)
+(EmbeddingGemma-2 unified multimodal encoder). The native addon must be built
+from that same core tag; this wrapper does not provide a compatibility fallback
+for older addons.
 
 ## Install
 
@@ -32,33 +32,34 @@ Node.js **18+**. Prebuilt N-API addons ship for:
 | `darwin-x64`   | macOS Intel      |
 | `darwin-arm64` | macOS Apple Silicon |
 | `win32-x64`    | Windows x64      |
-| `win32-arm64`  | Windows ARM64    |
 
 Release addons are built natively with CMake on the named GitHub runner for
 each target, for a fixed CPU baseline rather than the runner's CPU: x86-64-v3
 (AVX2, FMA, F16C, BMI2) on x64, ARMv8.2-A with dotprod and FP16 on Linux arm64
-(Graviton2, Ampere Altra, Raspberry Pi 5 and newer), the Apple M1 baseline on
-macOS arm64, and ARMv8-A on Windows arm64. They are not Zig cross-builds, and
-the manifest does not promise a portable glibc baseline. Linux x64 uses the Ubuntu 22.04 runner ABI (glibc
->= 2.35), Linux arm64 uses Ubuntu 24.04 ARM (glibc >= 2.39), and macOS/Windows
-use their documented native runner ABIs. Consumers needing older Linux
-systems must provide a compatible addon through `CORTEXT_NODE_ADDON_PATH`.
+(Graviton2, Ampere Altra, Raspberry Pi 5 and newer), and the Apple M1 baseline
+on macOS arm64. They statically link `llama.cpp v1.1.0` (`libllama`, `libmtmd`,
+`ggml`, with embedded Metal on Apple) and are not Zig cross-builds. Linux x64
+uses the Ubuntu 24.04 runner ABI (glibc >= 2.39), Linux arm64 uses Ubuntu 24.04
+ARM (glibc >= 2.39), and macOS/Windows use their documented native runner ABIs.
+Consumers needing older Linux systems must provide a compatible addon through
+`CORTEXT_NODE_ADDON_PATH`.
 
-The package and its published addons do **not** embed the AIST GGUF model.
-Point the engine at it with `CORTEXT_AIST_MODEL_PATH`, or fetch it into the
-user cache once with `ensureDefaultAssets()`. Whenever an AIST model is present
-the engine also requires its late-interaction reranker, `AIST-87M-LI.gguf`,
-read from `CORTEXT_LI_MODEL_PATH` or else from beside the AIST model; without it
-`new Cortext(...)` throws. `ensureDefaultAssets()` downloads the reranker too
-(from the Git shards in `augmem/cortext.cpp`, checksummed and reassembled
-beside AIST), and a model cache only counts as the default when its reranker
-resolves.
+The package and its published addons do **not** embed the EmbeddingGemma-2 GGUF
+weights (`ggml-org/embeddinggemma-2-GGUF`, Apache-2.0). Point the engine at
+them with `CORTEXT_GEMMA2_MODEL_PATH` / `CORTEXT_MODEL_DIR`, or fetch both
+`embeddinggemma-2-Q8_0.gguf` (310 MB) and `mmproj-embeddinggemma-2-Q8_0.gguf`
+(555 MB) into the user cache once with `ensureDefaultAssets()`. The multimodal
+projector (`mmproj`) is resolved from `CORTEXT_GEMMA2_MMPROJ_PATH` or else from
+`mmproj-<model_filename>` beside the model.
 
 | Variable | Role |
 | --- | --- |
 | `CORTEXT_NODE_ADDON_PATH` | Explicit path to `cortext.node` |
-| `CORTEXT_AIST_MODEL_PATH` | Explicit full AIST `.gguf` path |
-| `CORTEXT_LI_MODEL_PATH` | Explicit `AIST-87M-LI.gguf` path (default: beside the AIST model) |
+| `CORTEXT_GEMMA2_MODEL_PATH` | Explicit full `embeddinggemma-2-*.gguf` path |
+| `CORTEXT_GEMMA2_MMPROJ_PATH` | Explicit `mmproj-embeddinggemma-2-*.gguf` path (default: beside the model) |
+| `CORTEXT_MODEL_DIR` | Directory containing `embeddinggemma-2-GGUF/` or model GGUFs |
+| `CORTEXT_EMBEDDING_DIM` | Matryoshka output dimension: `128`, `256`, `512` (default), or `768` |
+| `CORTEXT_GEMMA2_GPU_LAYERS` | GPU offload layers (`0` forces CPU, useful on macOS CI VMs) |
 | `CORTEXT_MODEL_CACHE_DIR` | Cache dir for `ensureDefaultAssets()` downloads |
 
 ## Dual package (ESM + CJS)
@@ -175,7 +176,7 @@ const asOfMarch = memory.processText("Where did we park?", "chat/assistant", {
 | `version()` / `lastError()` | Native version and last error string |
 | `CortextConfig`, `CortextContext`, `ProcessOptions`, `Retention`, `Media` | Public TypeScript types |
 | `loadNative`, `platformTag`, `supportedNativeTargets` | Advanced native loading helpers |
-| `defaultAistModelPath`, `ensureDefaultAssets`, `lateInteractionModelPath`, `modelCacheDir` | Optional model path / bootstrap helpers |
+| `defaultModelPath`, `ensureDefaultModelPathSync`, `ensureDefaultAssets`, `mmprojModelPath`, `modelCacheDir` | Optional model path / bootstrap helpers |
 
 Retention values: `"natural" | "durable" | "boundary" | "ephemeral"` (or `0..3`).
 
@@ -200,17 +201,17 @@ cd cortext.ts
 npm install
 
 # Build the host addon from the exact available core tag.
-CORTEXT_CORE_TAG=v2.0.0 npm run build:prebuild -- \
+CORTEXT_CORE_TAG=v3.0.0 npm run build:prebuild -- \
   --core-dir ../cortext.cpp \
   --target "$(node -p '`${process.platform}-${process.arch}`')"
 
 npm run build
 npm run test:release
-# Full npm test additionally requires local AIST model assets, for example:
-#   CORTEXT_AIST_MODEL_PATH=/models/AIST-87M-GGUF/AIST-87M_q8_0.gguf \
-#   CORTEXT_LI_MODEL_PATH=/models/AIST-87M-GGUF/AIST-87M-LI.gguf npm test
-# (vocab.txt under /models/mdbr-leaf-ir). Set CORTEXT_OFFLINE=1 to skip the
-# test that downloads the LI reranker.
+# Full npm test additionally requires local EmbeddingGemma-2 model assets, for example:
+#   CORTEXT_MODEL_DIR=/path/to/models npm test
+# or:
+#   CORTEXT_GEMMA2_MODEL_PATH=/models/embeddinggemma-2-GGUF/embeddinggemma-2-Q8_0.gguf \
+#   CORTEXT_GEMMA2_MMPROJ_PATH=/models/embeddinggemma-2-GGUF/mmproj-embeddinggemma-2-Q8_0.gguf npm test
 ```
 
 `build:prebuild` deliberately accepts only exact core tags. To test against an
@@ -232,7 +233,7 @@ it is not the source of release artifacts and should not point at a nonexistent
 | `npm run test:release` | Build + package/prebuild/contract checks without model inference |
 | `npm run build:prebuild -- --core-tag <tag>` | Build one host addon from an exact core tag |
 | `npm run collect:prebuilds -- --input <dir> --core-tag <tag> --core-dir <checkout>` | Collect outputs and independently verify core provenance |
-| `npm run check:prebuilds -- --core-tag <tag>` | Verify all six files, hashes, symbols, and core provenance |
+| `npm run check:prebuilds -- --core-tag <tag>` | Verify all five files, hashes, symbols, and core provenance |
 | `npm run vendor:prebuilds` | Legacy local copy helper (not used by release CI) |
 | `npm run pack:check` | `npm pack --dry-run` |
 
@@ -241,36 +242,34 @@ TypeScript-owned pipeline checks out or clones `augmem/cortext.cpp` at the
 explicit `--core-tag`, installs the pinned `node-api-headers` development
 package, configures CMake with `CORTEXT_BUILD_NODE_BINDINGS=ON`, and emits only
 `cortext.node` plus a small artifact sidecar. Every addon disables GGML
-OpenMP to avoid static `libgomp` relocations; every target retains embedded
+OpenMP (`-DGGML_OPENMP=OFF`) and OpenTelemetry (`-DCORTEXT_DISABLE_OPENTELEMETRY=ON`)
+to keep the native binary self-contained; every target retains embedded
 sqlite-vec and the generated manifest records that feature metadata. Windows
-builds use `node.lib` when the Node toolchain provides it, or generate it from
-the pinned `node-api-headers` `.def` file with Visual Studio `lib.exe`; Windows
-ARM uses the core `CORTEXT_ALLOW_CLANGCL_ARM=ON` opt-in with LLVM `clang-cl`.
-Linux ARM builds retain the targeted `class-memaccess` warning downgrade needed
-by Eigen. The release matrix runs
-this once on each of the six Node
-platforms. The collector independently checks out the exact core tag, verifies
-the commit and required `ffi/node/addon.cpp` methods, then copies only the six
-addons and writes `prebuilds/manifest.json` with core provenance, hashes,
-required JS-visible symbols, native targets, runner toolchains, and ABI notes.
+x64 builds use `node.lib` when the Node toolchain provides it, or generate it
+from the pinned `node-api-headers` `.def` file with Visual Studio `lib.exe`.
+The release matrix runs this once on each of the five Node platforms. The
+collector independently checks out the exact core tag, verifies the commit and
+required `ffi/node/addon.cpp` methods, then copies only the five addons and
+writes `prebuilds/manifest.json` with core provenance, hashes, required
+JS-visible symbols, native targets, runner toolchains, and ABI notes.
 The publish job refuses to proceed until the complete manifest validates. Core
 C++ and N-API source is never duplicated here.
 
 For a local host build (the checkout must already be at the exact tag):
 
 ```bash
-CORTEXT_CORE_TAG=v2.0.0 npm run build:prebuild -- \
+CORTEXT_CORE_TAG=v3.0.0 npm run build:prebuild -- \
   --core-dir ../cortext.cpp --target "$(node -p '`${process.platform}-${process.arch}`')"
 ```
 
 A pushed `vX.Y.Z` tag builds against the core tag of the same version; the
-workflow dispatch `core_tag` input defaults to `v2.0.0`. Do not silently
+workflow dispatch `core_tag` input defaults to `v3.0.0`. Do not silently
 substitute an older native addon.
 
 Release CI uses `npm run test:release`: it builds the package and runs the
 package, declaration, prebuild-manifest, and wrapper-contract checks while
 excluding model-inference tests. This is intentional because published
-prebuilds do not include the approximately 142 MiB AIST GGUF; full `npm test`
+prebuilds do not include the EmbeddingGemma-2 GGUF weights; full `npm test`
 remains the local/model-equipped runtime suite.
 
 ## Maintainer release flow
@@ -278,16 +277,15 @@ remains the local/model-equipped runtime suite.
 1. Prepare the binding release commit and push it; do **not** copy C++ addon
    source into this repository.
 2. Run `.github/workflows/release.yml` manually with the binding `tag` and the
-   exact matching `core_tag` (replace its placeholder with the follow-up core
-   tag when the Node text-media wrapper lands), or push a version tag when the
-   two versions intentionally match.
-3. The six-host matrix builds from that core tag. The publish job collects and
-   verifies all six addons, including manifest hashes, N-API symbols, and core
+   exact matching `core_tag`, or push a version tag when the two versions
+   intentionally match.
+3. The five-host matrix builds from that core tag. The publish job collects and
+   verifies all five addons, including manifest hashes, N-API symbols, and core
    commit provenance, before `npm publish` or GitHub Release upload.
 
 The release workflow is the only supported path for publishing native
 artifacts. `npm run check:prebuilds` is deliberately strict: a local checkout
-without the six generated binaries must fail rather than publish a partial
+without the five generated binaries must fail rather than publish a partial
 package.
 
 ## Why a separate repo?

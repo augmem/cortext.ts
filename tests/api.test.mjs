@@ -48,9 +48,13 @@ test("processText durable then ephemeral recall", () => {
 test("evidenceBudgetBytes bounds standing and retrieved memory", () => {
   const memory = new Cortext(":memory:");
   try {
-    memory.processText("Always answer with the departure pier.", "chat/rules", {
-      retention: "durable",
-    });
+    memory.processText(
+      "From now on, always respond in concise bullet points and include exact version numbers when I ask about software libraries.",
+      "chat/rules",
+      {
+        retention: "durable",
+      }
+    );
     for (let i = 0; i < 6; i++) {
       memory.processText(
         `The ferry to the island leaves at ${6 + i} from pier four.`,
@@ -93,7 +97,9 @@ const bySource = (ctx, sourceId) =>
 test("standing_memory carries directives outside retrieved_memory", () => {
   const memory = new Cortext(":memory:");
   try {
-    memory.processText("Always answer with the departure pier.", "chat/rules", {
+    const directive =
+      "From now on, always respond in concise bullet points and include exact version numbers when I ask about software libraries.";
+    memory.processText(directive, "chat/rules", {
       retention: "durable",
     });
     memory.processText(
@@ -108,10 +114,7 @@ test("standing_memory carries directives outside retrieved_memory", () => {
     assert.ok(Array.isArray(ctx.standing_memory));
     const standing = ctx.standing_memory.find((m) => m.source_id === "chat/rules");
     assert.ok(standing, "directive is in standing_memory");
-    assert.deepEqual(
-      standing.content.map(decode),
-      ["Always answer with the departure pier."]
-    );
+    assert.deepEqual(standing.content.map(decode), [directive]);
     assert.ok(bySource(ctx, "chat/ferry"), "fact is retrieved");
   } finally {
     memory.flush();
@@ -240,8 +243,12 @@ test("processTextWithMedia stores text for empty media and typed payloads otherw
 test("processAudioWithMedia accepts binary Uint8Array and MIME", () => {
   const memory = new Cortext(":memory:");
   try {
+    const pcm = new Float32Array(1600);
+    for (let i = 0; i < pcm.length; i++) {
+      pcm[i] = 0.25 * Math.sin((2 * Math.PI * 440 * i) / 16000);
+    }
     const ctx = memory.processAudioWithMedia(
-      new Float32Array(160),
+      pcm,
       "media/audio",
       new Uint8Array([0x00, 0x7f, 0xff, 0x01]),
       "audio/ogg",
@@ -254,13 +261,101 @@ test("processAudioWithMedia accepts binary Uint8Array and MIME", () => {
   }
 });
 
-test("embedText returns a non-empty float vector", () => {
+test("processImage accepts RGB Uint8Array and returns v3 context", () => {
+  const memory = new Cortext(":memory:");
+  try {
+    const width = 16;
+    const height = 16;
+    const rgb = new Uint8Array(width * height * 3);
+    for (let i = 0; i < rgb.length; i += 3) {
+      rgb[i] = 64;
+      rgb[i + 1] = 128;
+      rgb[i + 2] = 192;
+    }
+    const ctx = memory.processImage(rgb, width, height, 3, "media/image", {
+      retention: "ephemeral",
+      includeEmbedding: true,
+    });
+    assert.equal(typeof ctx.consolidation_state, "string");
+    assert.equal(ctx.embedding_dimension, 512);
+    assert.equal(ctx.embedding?.length, 512);
+  } finally {
+    memory.flush();
+  }
+});
+
+test("embedText returns a 512-dimensional float vector", () => {
   const memory = new Cortext(":memory:");
   try {
     const emb = memory.embedText("embed without storing");
     assert.ok(Array.isArray(emb));
-    assert.ok(emb.length > 0);
+    assert.equal(emb.length, 512);
     assert.equal(typeof emb[0], "number");
+    assert.ok(emb.every((v) => Number.isFinite(v)));
+  } finally {
+    memory.flush();
+  }
+});
+
+test("embedAudio and embedImage return 512-dimensional float vectors", () => {
+  const memory = new Cortext(":memory:");
+  try {
+    const pcm = new Float32Array(1600);
+    for (let i = 0; i < pcm.length; i++) {
+      pcm[i] = 0.25 * Math.sin((2 * Math.PI * 440 * i) / 16000);
+    }
+    const audioEmb = memory.embedAudio(pcm);
+    assert.ok(Array.isArray(audioEmb));
+    assert.equal(audioEmb.length, 512);
+    assert.ok(audioEmb.every((v) => Number.isFinite(v)));
+
+    const rgb = new Uint8Array(16 * 16 * 3).fill(120);
+    const imageEmb = memory.embedImage(rgb, 16, 16, 3);
+    assert.ok(Array.isArray(imageEmb));
+    assert.equal(imageEmb.length, 512);
+    assert.ok(imageEmb.every((v) => Number.isFinite(v)));
+  } finally {
+    memory.flush();
+  }
+});
+
+test("v3 JSON output prunes legacy score fields and preserves v3 fields", () => {
+  const memory = new Cortext(":memory:");
+  try {
+    memory.processText("The observatory dome opens at dusk.", "chat/obs", {
+      retention: "durable",
+    });
+    const ctx = memory.processText("When does the observatory dome open?", "query/obs", {
+      retention: "ephemeral",
+      includeEmbedding: false,
+    });
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(ctx.output ?? {}, "threshold"),
+      false
+    );
+    const item = bySource(ctx, "chat/obs");
+    assert.ok(item, "stored memory is retrieved");
+    for (const retained of ["relevance", "salience", "arousal", "composite_score"]) {
+      assert.equal(typeof item[retained], "number", `expected numeric ${retained}`);
+    }
+    for (const pruned of [
+      "mismatch",
+      "surprise",
+      "rarity",
+      "drift",
+      "contradiction",
+      "utility",
+      "periphery",
+      "coverage",
+      "valence",
+      "threshold_t",
+    ]) {
+      assert.equal(
+        Object.prototype.hasOwnProperty.call(item, pruned),
+        false,
+        `expected ${pruned} to be pruned`
+      );
+    }
   } finally {
     memory.flush();
   }

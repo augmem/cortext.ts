@@ -7,8 +7,8 @@
  * a small provenance sidecar are emitted under --output.
  *
  * Examples:
- *   node scripts/build-prebuild.mjs --core-tag v2.0.0 --target linux-x64
- *   CORTEXT_CORE_TAG=v2.0.0 npm run build:prebuild -- --target darwin-arm64
+ *   node scripts/build-prebuild.mjs --core-tag v3.0.0 --target linux-x64
+ *   CORTEXT_CORE_TAG=v3.0.0 npm run build:prebuild -- --target darwin-arm64
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -182,20 +182,16 @@ function commandOutput(command, args) {
   }
 }
 
-function findWindowsTool(name, targetArch) {
+function findWindowsTool(name) {
   if (process.platform !== "win32") return null;
   const found = commandOutput("where.exe", [name]).split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   const candidates = [...found];
   const roots = [process.env.VCToolsInstallDir, process.env.VCINSTALLDIR]
     .filter(Boolean)
     .map((dir) => path.resolve(dir));
-  const arch = targetArch === "arm64" ? "ARM64" : "x64";
   for (const base of roots) {
-    candidates.push(path.join(base, "bin", "Hostx64", arch, name));
-    candidates.push(path.join(base, "bin", "Hostx64", arch.toLowerCase(), name));
+    candidates.push(path.join(base, "bin", "Hostx64", "x64", name));
   }
-  const programFiles = process.env.ProgramFiles ?? "C:\\Program Files";
-  candidates.push(path.join(programFiles, "LLVM", "bin", name));
   const vswhere = path.join(process.env["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)", "Microsoft Visual Studio", "Installer", "vswhere.exe");
   if (fs.existsSync(vswhere)) {
     candidates.push(...commandOutput(vswhere, ["-latest", "-products", "*", "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-find", `**\\${name}`]).split(/\r?\n/).map((line) => line.trim()).filter(Boolean));
@@ -203,7 +199,7 @@ function findWindowsTool(name, targetArch) {
   return candidates.find((candidate) => fs.existsSync(candidate)) ?? null;
 }
 
-function prepareWindowsNodeLibrary(args, target, temporaryPaths) {
+function prepareWindowsNodeLibrary(args, temporaryPaths) {
   if (process.platform !== "win32") return null;
   if (args.nodeLibrary) {
     if (!fs.existsSync(args.nodeLibrary)) throw new Error(`--node-library not found: ${args.nodeLibrary}`);
@@ -215,22 +211,14 @@ function prepareWindowsNodeLibrary(args, target, temporaryPaths) {
   if (!fs.existsSync(definition)) {
     throw new Error(`Windows Node import library is missing and node-api-headers definition was not found: ${definition}`);
   }
-  const libExe = findWindowsTool("lib.exe", target.endsWith("arm64") ? "arm64" : "x64");
+  const libExe = findWindowsTool("lib.exe");
   if (!libExe) throw new Error("Windows Node import library is missing; Visual Studio lib.exe was not found to generate node.lib from node_api.def");
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "cortext-node-lib-"));
   temporaryPaths.push(directory);
   const output = path.join(directory, "node.lib");
-  const machine = target.endsWith("arm64") ? "ARM64" : "X64";
-  run(libExe, [`/DEF:${definition}`, `/OUT:${output}`, `/MACHINE:${machine}`], root);
+  run(libExe, [`/DEF:${definition}`, `/OUT:${output}`, "/MACHINE:X64"], root);
   if (!fs.existsSync(output)) throw new Error(`lib.exe did not produce ${output}`);
   return output;
-}
-
-function findWindowsClang(target) {
-  if (process.platform !== "win32" || !target.endsWith("arm64")) return null;
-  const clang = findWindowsTool("clang-cl.exe", "arm64");
-  if (!clang) throw new Error("Windows ARM64 builds require clang-cl; install LLVM before running the native ARM64 matrix job");
-  return clang;
 }
 
 function findAddon(buildDir) {
@@ -258,7 +246,7 @@ function main() {
   const target = args.target ?? hostTarget();
   targetFor(target);
   if (target !== hostTarget()) {
-    throw new Error(`target ${target} must match the build runner ${hostTarget()}; use the six-host matrix for cross-platform builds`);
+    throw new Error(`target ${target} must match the build runner ${hostTarget()}; use the five-host matrix for cross-platform builds`);
   }
 
   const temporaryPaths = [];
@@ -274,8 +262,7 @@ function main() {
     fs.mkdirSync(buildDir, { recursive: true });
 
     const nodeHeaders = args.nodeInclude ?? path.join(root, "node_modules", "node-api-headers", "include");
-    const nodeLibrary = prepareWindowsNodeLibrary(args, target, temporaryPaths);
-    const clangCl = findWindowsClang(target);
+    const nodeLibrary = prepareWindowsNodeLibrary(args, temporaryPaths);
     const configureArgs = [
       "-S", core.coreDir,
       "-B", buildDir,
@@ -286,9 +273,8 @@ function main() {
       "-DCORTEXT_BUILD_NODE_BINDINGS=ON",
       "-DCORTEXT_BUILD_EXAMPLES=OFF",
       "-DCORTEXT_BUILD_TOOLS=OFF",
-      "-DCORTEXT_GGML_OPENMP=OFF",
-      "-DCORTEXT_EMBED_AIST_MODEL=OFF",
-      "-DCORTEXT_FETCH_AIST_MODEL=OFF",
+      "-DCORTEXT_DISABLE_OPENTELEMETRY=ON",
+      "-DGGML_OPENMP=OFF",
       "-DCORTEXT_NODE_EXECUTABLE=" + args.node,
       ...targetFor(target).ggmlCpu,
     ];
@@ -297,12 +283,6 @@ function main() {
     }
     if (nodeLibrary && fs.existsSync(nodeLibrary)) {
       configureArgs.push("-DCORTEXT_NODE_LIBRARY=" + nodeLibrary);
-    }
-    if (clangCl) {
-      configureArgs.push("-DCMAKE_C_COMPILER=" + clangCl, "-DCMAKE_CXX_COMPILER=" + clangCl);
-    }
-    if (process.platform === "win32" && target === "win32-arm64") {
-      configureArgs.push("-DCORTEXT_ALLOW_CLANGCL_ARM=ON");
     }
     if (process.platform === "win32") {
       configureArgs.push("-DCORTEXT_WARNINGS_AS_ERRORS=OFF", "-DCMAKE_CXX_FLAGS=/EHsc /DNOMINMAX");

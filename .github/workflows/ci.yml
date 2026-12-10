@@ -57,7 +57,7 @@ jobs:
           set -euo pipefail
           # Prefer a temporary install of the last published package as a prebuild source
           # for pre-publish smoke tests only; the release workflow requires matching
-          # v2.0.0 core/native artifacts and never falls back to this source.
+          # v3.0.0 core/native artifacts and never falls back to this source.
           # Falls back to a core checkout when present (self-hosted / multi-checkout CI).
           mkdir -p /tmp/cortext-prebuild-src
           npm pack @augmem/cortext@${{ env.PKG_VERSION || '1.2.4' }} --pack-destination /tmp/cortext-prebuild-src || true
@@ -87,35 +87,34 @@ jobs:
           fi
 
       - name: Build and run model-independent release tests
-        # The published smoke addon does not ship the 142 MiB AIST GGUF. Keep
-        # full `npm test` for local/model-equipped runs, but use the release
-        # gate here so CI proves packaging, declarations, provenance, and the
-        # wrapper contract without attempting native model inference.
+        # The published smoke addon does not ship EmbeddingGemma-2 GGUF weights.
+        # Keep full `npm test` for local/model-equipped runs, and use the
+        # release gate here so CI proves packaging, declarations, provenance,
+        # and the wrapper contract without attempting native model inference.
         run: npm run test:release
 
-  engine-v5-runtime:
+  gemma2-runtime:
     # Full model-equipped suite against an addon built from the pinned core
-    # tag, with the default assets fetched through ensureDefaultAssets() (AIST
-    # and vocab from Hugging Face, the LI reranker from the core tag).
-    # CORTEXT_REQUIRE_ENGINE_V5 makes any missing model a failure, not a skip.
+    # tag, with the default EmbeddingGemma-2 Q8_0 model and multimodal
+    # projector fetched from Hugging Face through ensureDefaultAssets().
+    # CORTEXT_REQUIRE_GEMMA2 makes any missing model a failure, not a skip.
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-22.04
+          - os: ubuntu-24.04
             target: linux-x64
-          - os: macos-14
+          - os: macos-15
             target: darwin-arm64
             # GitHub's macOS VMs expose a paravirtual Metal device that lacks
-            # ops the AIST graph uses (ggml aborts: unsupported op 'MUL_MAT'),
-            # so the engine runs on its CPU backend there. Apple Silicon
-            # hardware runs the same addon on Metal.
-            ggml_backend: CPU
+            # ops the EmbeddingGemma-2 graph uses, so the engine runs on CPU
+            # there. Apple Silicon hardware runs the same addon on Metal.
+            gpu_layers: "0"
     env:
-      CORTEXT_AIST_GGML_BACKEND: ${{ matrix.ggml_backend }}
-      CORE_TAG: v2.0.0
-      CORTEXT_REQUIRE_ENGINE_V5: "1"
+      CORTEXT_GEMMA2_GPU_LAYERS: ${{ matrix.gpu_layers }}
+      CORE_TAG: v3.0.0
+      CORTEXT_REQUIRE_GEMMA2: "1"
       CORTEXT_MODEL_CACHE_DIR: ${{ github.workspace }}/../cortext-models
     steps:
       - uses: actions/checkout@v4
@@ -136,18 +135,24 @@ jobs:
             --target "${{ matrix.target }}" \
             --jobs 4
 
+      - name: Cache EmbeddingGemma-2 GGUF models
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CORTEXT_MODEL_CACHE_DIR }}/embeddinggemma-2-GGUF
+          key: gemma2-q8-2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135-0531309472a6bc6f4b146c3736eee7795ec9db1903c25490d3c937490cef6dd8
+
       - name: Fetch default model assets
         run: |
           set -euo pipefail
           npm run build
           node -e 'require("./dist/cjs/index.js").ensureDefaultAssets().then((p) => console.log(p))'
-          echo "CORTEXT_AIST_MODEL_PATH=$CORTEXT_MODEL_CACHE_DIR/AIST-87M-GGUF/AIST-87M_q8_0.gguf" >> "$GITHUB_ENV"
+          echo "CORTEXT_GEMMA2_MODEL_PATH=$CORTEXT_MODEL_CACHE_DIR/embeddinggemma-2-GGUF/embeddinggemma-2-Q8_0.gguf" >> "$GITHUB_ENV"
 
       - name: Full test suite
         run: npm test
 
   prebuild-matrix:
-    # Build-only rehearsal of release.yml's six-runner prebuild matrix from the
+    # Build-only rehearsal of release.yml's five-runner prebuild matrix from the
     # pinned core tag: same runners, same build script, no upload or publish.
     # Each addon is loaded and asked for its version on its own runner.
     timeout-minutes: 90
@@ -156,20 +161,18 @@ jobs:
       matrix:
         include:
           - target: linux-x64
-            os: ubuntu-22.04
+            os: ubuntu-24.04
           - target: linux-arm64
             os: ubuntu-24.04-arm
           - target: darwin-x64
             os: macos-15-intel
           - target: darwin-arm64
-            os: macos-14
+            os: macos-15
           - target: win32-x64
             os: windows-2022
-          - target: win32-arm64
-            os: windows-11-arm
     runs-on: ${{ matrix.os }}
     env:
-      CORE_TAG: v2.0.0
+      CORE_TAG: v3.0.0
     steps:
       - uses: actions/checkout@v4
 
@@ -179,15 +182,6 @@ jobs:
 
       - name: Install pinned Node-API headers
         run: npm ci --ignore-scripts
-
-      - name: Install LLVM for Windows ARM64
-        if: matrix.target == 'win32-arm64'
-        shell: pwsh
-        run: |
-          choco install llvm --yes --no-progress
-          $llvmBin = Join-Path $env:ProgramFiles "LLVM\bin"
-          if (-not (Test-Path (Join-Path $llvmBin "clang-cl.exe"))) { throw "clang-cl.exe was not installed" }
-          Add-Content -Path $env:GITHUB_PATH -Value $llvmBin
 
       - name: Build ${{ matrix.target }} from core tag
         shell: bash

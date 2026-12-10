@@ -11,7 +11,14 @@ test("package.json follows dual-package publish conventions", () => {
     fs.readFileSync(path.join(root, "package.json"), "utf8")
   );
 
+  const lock = JSON.parse(
+    fs.readFileSync(path.join(root, "package-lock.json"), "utf8")
+  );
+
   assert.equal(pkg.name, "@augmem/cortext");
+  assert.equal(pkg.version, "3.0.0");
+  assert.equal(lock.version, pkg.version);
+  assert.equal(lock.packages?.[""]?.version, pkg.version);
   assert.equal(pkg.license, "Apache-2.0");
   assert.ok(pkg.engines?.node);
   assert.equal(pkg.publishConfig?.access, "public");
