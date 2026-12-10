@@ -23,7 +23,7 @@ test("published type declarations match consolidation_state contract", () => {
   assert.doesNotMatch(declarations, /consolidation_required/);
 });
 
-test("published types expose engine v5 options and content fields", () => {
+test("published types expose engine v3 config, options, and content fields", () => {
   const declarations = fs.readFileSync(
     path.join(root, "dist", "types", "types.d.ts"),
     "utf8"
@@ -32,18 +32,34 @@ test("published types expose engine v5 options and content fields", () => {
   assert.match(declarations, /referenceMs\?: number \| null;/);
   assert.match(declarations, /asOf\?: boolean;/);
   assert.match(declarations, /standing_memory\?: CortextMemory\[\];/);
+  assert.match(declarations, /arousal\?: number;/);
   const content = declarations.match(
     /export interface CortextMemoryContent \{[\s\S]*?\n\}/
   );
   assert.ok(content, "CortextMemoryContent is declared");
   assert.match(content[0], /mimetype: string;/);
   assert.match(content[0], /timestamp: number;/);
-  assert.doesNotMatch(declarations, /proceduralEnabled|soft_anchor/i);
+  assert.doesNotMatch(
+    declarations,
+    /affectRetrieval|reinforcementEnabled|sequentialEdgesEnabled|contradiction|proceduralEnabled|soft_anchor/i
+  );
   const index = fs.readFileSync(
     path.join(root, "dist", "types", "index.d.ts"),
     "utf8"
   );
-  assert.match(index, /lateInteractionModelPath/);
+  for (const helper of [
+    "defaultModelPath",
+    "ensureDefaultModelPathSync",
+    "ensureDefaultAssets",
+    "mmprojModelPath",
+    "modelCacheDir",
+  ]) {
+    assert.match(index, new RegExp(`\\b${helper}\\b`));
+  }
+  assert.doesNotMatch(
+    index,
+    /defaultAistModelPath|ensureDefaultAistModelPathSync|lateInteractionModelPath/
+  );
 });
 
 test("published types expose safe text media overloads", () => {
@@ -114,11 +130,18 @@ test("CJS require exposes Cortext and version", () => {
   assert.equal(typeof cjs.platformTag, "function");
 });
 
-test("ESM import re-exports Cortext", async () => {
+test("ESM import re-exports Cortext and stays in sync with CJS", async () => {
+  const cjs = require(path.join(root, "dist", "cjs", "index.js"));
   const esm = await import(path.join(root, "dist", "esm", "index.js"));
   assert.equal(typeof esm.Cortext, "function");
   assert.equal(typeof esm.version, "function");
-  assert.equal(esm.Cortext, require(path.join(root, "dist", "cjs", "index.js")).Cortext);
+  assert.equal(esm.Cortext, cjs.Cortext);
+  assert.deepEqual(
+    Object.keys(esm)
+      .filter((key) => key !== "default")
+      .sort(),
+    Object.keys(cjs).sort()
+  );
 });
 
 test("runtime consolidation_state contract against native addon", () => {

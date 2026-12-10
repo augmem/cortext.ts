@@ -3,7 +3,7 @@ name: Release npm package
 # Build ownership lives here (the TypeScript binding repository): each matrix
 # runner checks out the immutable binding commit, then builds the exact core
 # tag with CORTEXT_BUILD_NODE_BINDINGS=ON and uploads only its cortext.node.
-# The publish job cannot run until the collector has all six artifacts and has
+# The publish job cannot run until the collector has all five artifacts and has
 # written a matching manifest.
 
 on:
@@ -13,13 +13,13 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Binding release tag (for example v2.0.0)"
+        description: "Binding release tag (for example v3.0.0)"
         required: false
         default: ""
       core_tag:
-        description: "Exact required augmem/cortext.cpp semver tag (engine v5: evidence budget and reference-time options)"
+        description: "Exact required augmem/cortext.cpp semver tag (v3.0.0: EmbeddingGemma-2 multimodal encoder)"
         required: true
-        default: "v2.0.0"
+        default: "v3.0.0"
 
 
 permissions:
@@ -103,17 +103,15 @@ jobs:
       matrix:
         include:
           - target: linux-x64
-            os: ubuntu-22.04
+            os: ubuntu-24.04
           - target: linux-arm64
             os: ubuntu-24.04-arm
           - target: darwin-x64
             os: macos-15-intel
           - target: darwin-arm64
-            os: macos-14
+            os: macos-15
           - target: win32-x64
             os: windows-2022
-          - target: win32-arm64
-            os: windows-11-arm
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -128,15 +126,6 @@ jobs:
 
       - name: Install pinned Node-API headers
         run: npm ci --ignore-scripts
-
-      - name: Install LLVM for Windows ARM64
-        if: matrix.target == 'win32-arm64'
-        shell: pwsh
-        run: |
-          choco install llvm --yes --no-progress
-          $llvmBin = Join-Path $env:ProgramFiles "LLVM\bin"
-          if (-not (Test-Path (Join-Path $llvmBin "clang-cl.exe"))) { throw "clang-cl.exe was not installed" }
-          Add-Content -Path $env:GITHUB_PATH -Value $llvmBin
 
       - name: Build ${{ matrix.target }} from core tag
         shell: bash
@@ -192,14 +181,14 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Download all six matrix prebuilds
+      - name: Download all five matrix prebuilds
         uses: actions/download-artifact@v4
         with:
           pattern: prebuild-*
           path: ${{ runner.temp }}/cortext-prebuild-input
           merge-multiple: false
 
-      - name: Collect and validate all six prebuilds
+      - name: Collect and validate all five prebuilds
         env:
           CORE_TAG: ${{ needs.resolve.outputs.core_tag }}
           EXPECTED_CORE_COMMIT: ${{ needs.resolve.outputs.core_commit }}
@@ -230,7 +219,7 @@ jobs:
         run: |
           set -euo pipefail
           # Release runners validate packaging, declarations, provenance, and
-          # wrapper contracts without downloading the 142 MiB AIST GGUF.
+          # wrapper contracts without downloading EmbeddingGemma-2 GGUF weights.
           npm run test:release
           node scripts/check-prebuilds.mjs --core-tag "$CORE_TAG"
           npm pack --dry-run

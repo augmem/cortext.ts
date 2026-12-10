@@ -7,45 +7,32 @@ import path from "node:path";
 // CJS emit provides __dirname. ESM loads through the CJS re-export shim.
 declare const __dirname: string;
 
-const AIST_REPO = "augmem/AIST-87M-GGUF";
-const AIST_REVISION = "main";
-const AIST_MODEL_FILE = {
-  filename: "AIST-87M_q8_0.gguf",
-  sha256: "bf4c49954eccc65183f1a97e44606e86c7ee5a4fea500457124b687a3ec97898",
-  size: 141_491_936,
+const GEMMA2_REPO = "ggml-org/embeddinggemma-2-GGUF";
+const GEMMA2_REVISION = "main";
+const GEMMA2_DIR = "embeddinggemma-2-GGUF";
+
+const GEMMA2_MODEL_FILE = {
+  filename: "embeddinggemma-2-Q8_0.gguf",
+  sha256: "2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135",
+  size: 309_855_456,
 } as const;
 
-const TOKENIZER_REPO = "bert-base-uncased";
-const TOKENIZER_REVISION = "main";
-const TOKENIZER_FILE = {
-  filename: "vocab.txt",
-  target: path.join("mdbr-leaf-ir", "vocab.txt"),
-  sha256: "07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3",
-  size: 231_508,
+const GEMMA2_MMPROJ_FILE = {
+  filename: "mmproj-embeddinggemma-2-Q8_0.gguf",
+  sha256: "0531309472a6bc6f4b146c3736eee7795ec9db1903c25490d3c937490cef6dd8",
+  size: 554_821_056,
 } as const;
 
-// The AIST late-interaction reranker. The engine requires it whenever an AIST
-// model is present: it reads CORTEXT_LI_MODEL_PATH, else AIST-87M-LI.gguf
-// beside the AIST model. It is not on the Hugging Face model repo; it ships as
-// Git shards in augmem/cortext.cpp (models/manifest.json), fetched here from
-// the matching engine release tag, checksummed against the pinned digests and
-// reassembled without re-sharding.
-const LI_SOURCE_REPO = "augmem/cortext.cpp";
-const LI_SOURCE_REF = "v2.0.0";
-const LI_MODEL_FILE = {
-  filename: "AIST-87M-LI.gguf",
-  sha256: "e5fc69ab84fbfe826a4730346b9a9315f12dc1e11767c66d5bc38557ef4290a4",
-  size: 410_848,
-  chunks: [
-    {
-      filename: "models/AIST-87M-GGUF/chunks/AIST-87M-LI.gguf.part-000",
-      sha256:
-        "e5fc69ab84fbfe826a4730346b9a9315f12dc1e11767c66d5bc38557ef4290a4",
-    },
-  ],
-} as const;
+const GEMMA2_CANDIDATE_NAMES = [
+  "embeddinggemma-2-Q8_0.gguf",
+  "embeddinggemma-2-BF16.gguf",
+  "embeddinggemma-2-F16.gguf",
+  "embeddinggemma-2.gguf",
+] as const;
 
-const DOWNLOAD_TIMEOUT_MS = 60_000;
+const DOWNLOAD_TIMEOUT_MS = 300_000;
+const HASH_CHUNK_BYTES = 1024 * 1024;
+const MAX_REDIRECTS = 5;
 
 function packageRoot(): string {
   return path.resolve(__dirname, "..", "..");
@@ -55,13 +42,43 @@ function hfUrl(repo: string, revision: string, filename: string): string {
   return `https://huggingface.co/${repo}/resolve/${revision}/${filename}?download=1`;
 }
 
-function sha256File(filePath: string): string {
+function sha256FileSync(filePath: string): string {
   const digest = crypto.createHash("sha256");
-  digest.update(fs.readFileSync(filePath));
+  const buffer = Buffer.allocUnsafe(HASH_CHUNK_BYTES);
+  const fd = fs.openSync(filePath, "r");
+  try {
+    for (;;) {
+      const bytesRead = fs.readSync(fd, buffer, 0, buffer.length, null);
+      if (bytesRead === 0) {
+        break;
+      }
+      digest.update(
+        bytesRead === buffer.length ? buffer : buffer.subarray(0, bytesRead)
+      );
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
   return digest.digest("hex");
 }
 
-function verifyFile(
+function sha256FileAsync(filePath: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const digest = crypto.createHash("sha256");
+    const stream = fs.createReadStream(filePath, {
+      highWaterMark: HASH_CHUNK_BYTES,
+    });
+    stream.on("data", (chunk) => {
+      digest.update(chunk);
+    });
+    stream.on("error", reject);
+    stream.on("end", () => {
+      resolve(digest.digest("hex"));
+    });
+  });
+}
+
+function verifyFileSync(
   filePath: string,
   expectedSha256: string,
   expectedSize: number
@@ -73,7 +90,23 @@ function verifyFile(
   return (
     stat.isFile() &&
     stat.size === expectedSize &&
-    sha256File(filePath) === expectedSha256
+    sha256FileSync(filePath) === expectedSha256
+  );
+}
+
+async function verifyFileAsync(
+  filePath: string,
+  expectedSha256: string,
+  expectedSize: number
+): Promise<boolean> {
+  if (!fs.existsSync(filePath)) {
+    return false;
+  }
+  const stat = fs.statSync(filePath);
+  return (
+    stat.isFile() &&
+    stat.size === expectedSize &&
+    (await sha256FileAsync(filePath)) === expectedSha256
   );
 }
 
@@ -97,55 +130,60 @@ export function modelCacheDir(): string {
   return path.join(root, "augmem", "cortext", "models");
 }
 
-function githubRawUrl(repo: string, ref: string, filename: string): string {
-  return `https://raw.githubusercontent.com/${repo}/${ref}/${filename}`;
-}
-
 /**
- * Path the engine resolves the late-interaction reranker from for an AIST
- * model: CORTEXT_LI_MODEL_PATH when set, else AIST-87M-LI.gguf beside it.
+ * Path the engine resolves the multimodal projector from for an EmbeddingGemma-2
+ * model: `CORTEXT_GEMMA2_MMPROJ_PATH` when set, else `mmproj-<model_filename>`
+ * beside the model.
  */
-export function lateInteractionModelPath(aistModel: string): string {
-  const override = process.env.CORTEXT_LI_MODEL_PATH;
+export function mmprojModelPath(modelPath: string): string {
+  const override = process.env.CORTEXT_GEMMA2_MMPROJ_PATH;
   if (override) {
     return path.resolve(override);
   }
-  return path.join(path.dirname(aistModel), LI_MODEL_FILE.filename);
+  return path.join(
+    path.dirname(modelPath),
+    `mmproj-${path.basename(modelPath)}`
+  );
 }
 
-function aistModelPath(dir: string): string | undefined {
-  const candidates = [
-    path.join(dir, "AIST-87M-GGUF", "AIST-87M_q8_0.gguf"),
-    path.join(dir, "AIST-87M-GGUF", "AIST-87M_q5_1.gguf"),
+function gemma2ModelPath(dir: string): string | undefined {
+  const searchDirs = [
+    path.join(dir, GEMMA2_DIR),
+    path.join(dir, "embeddinggemma-2"),
+    dir,
   ];
-  // An AIST model without its reranker makes the engine throw, so a model
-  // directory only counts when the reranker resolves too.
-  return candidates.find(
-    (candidate) =>
-      fs.existsSync(candidate) &&
-      fs.existsSync(lateInteractionModelPath(candidate))
-  );
+  for (const searchDir of searchDirs) {
+    for (const filename of GEMMA2_CANDIDATE_NAMES) {
+      const candidate = path.join(searchDir, filename);
+      if (
+        fs.existsSync(candidate) &&
+        fs.existsSync(mmprojModelPath(candidate))
+      ) {
+        return candidate;
+      }
+    }
+  }
+  return undefined;
 }
 
-function cachedDefaultAistModelPath(): string | undefined {
+function cachedDefaultModelPath(): string | undefined {
   const cacheRoot = modelCacheDir();
-  const modelPath = path.join(
-    cacheRoot,
-    "AIST-87M-GGUF",
-    AIST_MODEL_FILE.filename
-  );
-  const tokenizerPath = path.join(cacheRoot, TOKENIZER_FILE.target);
+  const modelPath = path.join(cacheRoot, GEMMA2_DIR, GEMMA2_MODEL_FILE.filename);
+  const mmprojPath = mmprojModelPath(modelPath);
   if (
-    verifyFile(modelPath, AIST_MODEL_FILE.sha256, AIST_MODEL_FILE.size) &&
-    verifyFile(tokenizerPath, TOKENIZER_FILE.sha256, TOKENIZER_FILE.size) &&
-    // An explicit CORTEXT_LI_MODEL_PATH is the caller's file; only the cached
-    // copy is checked against the pinned digest.
-    (process.env.CORTEXT_LI_MODEL_PATH
-      ? fs.existsSync(lateInteractionModelPath(modelPath))
-      : verifyFile(
-          lateInteractionModelPath(modelPath),
-          LI_MODEL_FILE.sha256,
-          LI_MODEL_FILE.size
+    verifyFileSync(
+      modelPath,
+      GEMMA2_MODEL_FILE.sha256,
+      GEMMA2_MODEL_FILE.size
+    ) &&
+    // An explicit CORTEXT_GEMMA2_MMPROJ_PATH is the caller's file; only the
+    // cached copy is verified against the pinned digest.
+    (process.env.CORTEXT_GEMMA2_MMPROJ_PATH
+      ? fs.existsSync(mmprojPath)
+      : verifyFileSync(
+          mmprojPath,
+          GEMMA2_MMPROJ_FILE.sha256,
+          GEMMA2_MMPROJ_FILE.size
         ))
   ) {
     return modelPath;
@@ -154,37 +192,51 @@ function cachedDefaultAistModelPath(): string | undefined {
 }
 
 /**
- * Prefer package/repo/cache models when present. Does not force a download:
- * default release natives embed AIST and assemble at load.
+ * Prefer package/repo/cache EmbeddingGemma-2 models when present. Does not
+ * trigger a network download; call `ensureDefaultAssets()` explicitly to fetch
+ * weights into the user cache.
  */
-export function defaultAistModelPath(): string | undefined {
-  const packageModel = aistModelPath(path.join(packageRoot(), "models"));
+export function defaultModelPath(): string | undefined {
+  const packageModel = gemma2ModelPath(path.join(packageRoot(), "models"));
   if (packageModel) {
     return packageModel;
   }
-  // Sibling monorepo checkout
-  const repoModel = aistModelPath(
-    path.join(packageRoot(), "..", "cortext", "models")
-  );
-  if (repoModel) {
-    return repoModel;
+  // Sibling core checkout (augmem/cortext.cpp or legacy augmem/cortext)
+  for (const repo of ["cortext.cpp", "cortext"]) {
+    const repoModel = gemma2ModelPath(
+      path.join(packageRoot(), "..", repo, "models")
+    );
+    if (repoModel) {
+      return repoModel;
+    }
   }
-  return cachedDefaultAistModelPath();
+  return cachedDefaultModelPath();
 }
 
-export function ensureDefaultAistModelPathSync(): string | undefined {
-  return defaultAistModelPath();
+export function ensureDefaultModelPathSync(): string | undefined {
+  return defaultModelPath();
 }
 
 function requestToFile(
   url: string,
   dest: string,
-  redirectCount = 0
+  redirectCount = 0,
+  sendAuth = true
 ): Promise<void> {
   return new Promise((resolve, reject) => {
-    if (redirectCount > 5) {
+    if (redirectCount > MAX_REDIRECTS) {
       reject(
         new Error(`too many redirects while downloading ${path.basename(dest)}`)
+      );
+      return;
+    }
+
+    const parsedUrl = new URL(url);
+    if (parsedUrl.protocol !== "https:") {
+      reject(
+        new Error(
+          `refusing non-HTTPS download URL for ${path.basename(dest)}: ${parsedUrl.protocol}`
+        )
       );
       return;
     }
@@ -195,12 +247,15 @@ function requestToFile(
       `.${path.basename(dest)}.${process.pid}.${Date.now()}.tmp`
     );
     const headers: Record<string, string> = {
-      "User-Agent": "cortext.ts-model-bootstrap/1.0",
+      "User-Agent": "cortext.ts-model-bootstrap/3.0",
     };
     const token = process.env.HF_TOKEN || process.env.HUGGINGFACE_HUB_TOKEN;
-    if (token) {
+    if (sendAuth && token) {
       headers.Authorization = `Bearer ${token}`;
     }
+
+    let settled = false;
+    let out: fs.WriteStream | null = null;
 
     const cleanup = (): void => {
       try {
@@ -210,7 +265,19 @@ function requestToFile(
       }
     };
 
-    const req = https.get(url, { headers }, (res) => {
+    const fail = (err: Error): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      if (out) {
+        out.destroy();
+      }
+      cleanup();
+      reject(err);
+    };
+
+    const req = https.get(parsedUrl, { headers }, (res) => {
       if (
         res.statusCode &&
         res.statusCode >= 300 &&
@@ -218,15 +285,33 @@ function requestToFile(
         typeof res.headers.location === "string"
       ) {
         res.resume();
-        const nextUrl = new URL(res.headers.location, url).toString();
-        requestToFile(nextUrl, dest, redirectCount + 1).then(resolve, reject);
+        let nextUrl: URL;
+        try {
+          nextUrl = new URL(res.headers.location, parsedUrl);
+        } catch (err) {
+          fail(
+            err instanceof Error
+              ? err
+              : new Error(`invalid redirect while downloading ${path.basename(dest)}`)
+          );
+          return;
+        }
+        // Strip Authorization when redirecting across origins (for example
+        // huggingface.co -> CDN/XetHub signed download URLs).
+        const nextSendAuth = sendAuth && nextUrl.origin === parsedUrl.origin;
+        settled = true;
+        requestToFile(
+          nextUrl.toString(),
+          dest,
+          redirectCount + 1,
+          nextSendAuth
+        ).then(resolve, reject);
         return;
       }
 
       if (res.statusCode !== 200) {
         res.resume();
-        cleanup();
-        reject(
+        fail(
           new Error(
             `HTTP ${res.statusCode} while downloading ${path.basename(dest)}`
           )
@@ -234,18 +319,43 @@ function requestToFile(
         return;
       }
 
-      const out = fs.createWriteStream(tmp);
-      res.pipe(out);
-      out.on("finish", () => {
-        out.close(() => {
-          fs.renameSync(tmp, dest);
-          resolve();
-        });
+      out = fs.createWriteStream(tmp);
+      res.on("error", (err) => {
+        fail(err);
+      });
+      res.on("aborted", () => {
+        fail(new Error(`download aborted for ${path.basename(dest)}`));
       });
       out.on("error", (err) => {
-        cleanup();
-        reject(err);
+        fail(err);
       });
+      out.on("finish", () => {
+        if (settled) {
+          return;
+        }
+        if (!res.complete) {
+          fail(new Error(`incomplete download for ${path.basename(dest)}`));
+          return;
+        }
+        out?.close((closeErr) => {
+          if (closeErr) {
+            fail(closeErr);
+            return;
+          }
+          try {
+            fs.renameSync(tmp, dest);
+            settled = true;
+            resolve();
+          } catch (renameErr) {
+            fail(
+              renameErr instanceof Error
+                ? renameErr
+                : new Error(String(renameErr))
+            );
+          }
+        });
+      });
+      res.pipe(out);
     });
 
     req.setTimeout(DOWNLOAD_TIMEOUT_MS, () => {
@@ -254,8 +364,7 @@ function requestToFile(
       );
     });
     req.on("error", (err) => {
-      cleanup();
-      reject(err);
+      fail(err);
     });
   });
 }
@@ -266,110 +375,61 @@ async function ensureVerifiedFile(
   expectedSha256: string,
   expectedSize: number
 ): Promise<void> {
-  if (verifyFile(dest, expectedSha256, expectedSize)) {
+  if (await verifyFileAsync(dest, expectedSha256, expectedSize)) {
     return;
   }
-  await requestToFile(url, dest);
-  const stat = fs.statSync(dest);
-  const actualSha256 = sha256File(dest);
-  if (stat.size !== expectedSize) {
-    throw new Error(
-      `${path.basename(dest)} has size ${stat.size}, expected ${expectedSize}`
-    );
-  }
-  if (actualSha256 !== expectedSha256) {
-    throw new Error(
-      `${path.basename(dest)} has sha256 ${actualSha256}, expected ${expectedSha256}`
-    );
-  }
-}
-
-/**
- * Download every chunk of a Git-sharded asset, check each chunk's digest,
- * concatenate them in order and check the whole file.
- */
-async function ensureVerifiedChunkedFile(
-  repo: string,
-  ref: string,
-  chunks: ReadonlyArray<{ filename: string; sha256: string }>,
-  dest: string,
-  expectedSha256: string,
-  expectedSize: number
-): Promise<void> {
-  if (verifyFile(dest, expectedSha256, expectedSize)) {
-    return;
-  }
-  fs.mkdirSync(path.dirname(dest), { recursive: true });
-  const parts: string[] = [];
-  const assembled = path.join(
+  const staged = path.join(
     path.dirname(dest),
-    `.${path.basename(dest)}.${process.pid}.${Date.now()}.assembling`
+    `.${path.basename(dest)}.${process.pid}.${Date.now()}.verified`
   );
   try {
-    for (const [index, chunk] of chunks.entries()) {
-      const part = `${assembled}.part-${String(index).padStart(3, "0")}`;
-      parts.push(part);
-      await requestToFile(githubRawUrl(repo, ref, chunk.filename), part);
-      const actual = sha256File(part);
-      if (actual !== chunk.sha256) {
-        throw new Error(
-          `${path.basename(chunk.filename)} has sha256 ${actual}, expected ${chunk.sha256}`
-        );
-      }
-    }
-    fs.writeFileSync(assembled, Buffer.concat(parts.map((p) => fs.readFileSync(p))));
-    if (!verifyFile(assembled, expectedSha256, expectedSize)) {
+    await requestToFile(url, staged);
+    const stat = fs.statSync(staged);
+    if (stat.size !== expectedSize) {
       throw new Error(
-        `${path.basename(dest)} reassembled from ${chunks.length} chunk(s) does not match sha256 ${expectedSha256} and size ${expectedSize}`
+        `${path.basename(dest)} has size ${stat.size}, expected ${expectedSize}`
       );
     }
-    fs.renameSync(assembled, dest);
-  } finally {
-    for (const leftover of [...parts, assembled]) {
-      fs.rmSync(leftover, { force: true });
+    const actualSha256 = await sha256FileAsync(staged);
+    if (actualSha256 !== expectedSha256) {
+      throw new Error(
+        `${path.basename(dest)} has sha256 ${actualSha256}, expected ${expectedSha256}`
+      );
     }
+    fs.renameSync(staged, dest);
+  } finally {
+    fs.rmSync(staged, { force: true });
   }
 }
 
 /**
- * Explicit download of the default AIST model, its late-interaction reranker
- * (AIST-87M-LI.gguf, placed beside it) and the tokenizer into the user cache.
- * With CORTEXT_LI_MODEL_PATH set, the reranker is read from there instead and
- * must already exist.
+ * Explicit download of the default EmbeddingGemma-2 Q8_0 GGUF model and its
+ * multimodal projector (`mmproj-embeddinggemma-2-Q8_0.gguf`, placed beside it)
+ * from Hugging Face (`ggml-org/embeddinggemma-2-GGUF`) into the user cache.
+ *
+ * With `CORTEXT_GEMMA2_MMPROJ_PATH` set, the projector is read from there
+ * instead and must already exist.
  */
 export async function ensureDefaultAssets(): Promise<string> {
   const cacheRoot = modelCacheDir();
-  const modelPath = path.join(
-    cacheRoot,
-    "AIST-87M-GGUF",
-    AIST_MODEL_FILE.filename
-  );
-  const tokenizerPath = path.join(cacheRoot, TOKENIZER_FILE.target);
+  const modelPath = path.join(cacheRoot, GEMMA2_DIR, GEMMA2_MODEL_FILE.filename);
   await ensureVerifiedFile(
-    hfUrl(AIST_REPO, AIST_REVISION, AIST_MODEL_FILE.filename),
+    hfUrl(GEMMA2_REPO, GEMMA2_REVISION, GEMMA2_MODEL_FILE.filename),
     modelPath,
-    AIST_MODEL_FILE.sha256,
-    AIST_MODEL_FILE.size
+    GEMMA2_MODEL_FILE.sha256,
+    GEMMA2_MODEL_FILE.size
   );
-  await ensureVerifiedFile(
-    hfUrl(TOKENIZER_REPO, TOKENIZER_REVISION, TOKENIZER_FILE.filename),
-    tokenizerPath,
-    TOKENIZER_FILE.sha256,
-    TOKENIZER_FILE.size
-  );
-  const liPath = lateInteractionModelPath(modelPath);
-  if (process.env.CORTEXT_LI_MODEL_PATH) {
-    if (!fs.existsSync(liPath)) {
-      throw new Error(`CORTEXT_LI_MODEL_PATH does not exist: ${liPath}`);
+  const mmprojPath = mmprojModelPath(modelPath);
+  if (process.env.CORTEXT_GEMMA2_MMPROJ_PATH) {
+    if (!fs.existsSync(mmprojPath)) {
+      throw new Error(`CORTEXT_GEMMA2_MMPROJ_PATH does not exist: ${mmprojPath}`);
     }
   } else {
-    await ensureVerifiedChunkedFile(
-      LI_SOURCE_REPO,
-      LI_SOURCE_REF,
-      LI_MODEL_FILE.chunks,
-      liPath,
-      LI_MODEL_FILE.sha256,
-      LI_MODEL_FILE.size
+    await ensureVerifiedFile(
+      hfUrl(GEMMA2_REPO, GEMMA2_REVISION, GEMMA2_MMPROJ_FILE.filename),
+      mmprojPath,
+      GEMMA2_MMPROJ_FILE.sha256,
+      GEMMA2_MMPROJ_FILE.size
     );
   }
   return modelPath;

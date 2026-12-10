@@ -35,7 +35,6 @@ const targets = [
   ["darwin-x64", "x86_64-apple-darwin"],
   ["linux-arm64", "aarch64-linux-gnu"],
   ["linux-x64", "x86_64-linux-gnu"],
-  ["win32-arm64", "aarch64-windows-msvc"],
   ["win32-x64", "x86_64-windows-msvc"],
 ];
 
@@ -211,17 +210,19 @@ test("build script keeps CMake and core checkout ownership explicit", () => {
   assert.match(script, /CORTEXT_NODE_LIBRARY/);
   assert.match(script, /node_api\.def/);
   assert.match(script, /lib\.exe/);
-  assert.match(script, /clang-cl/);
-  assert.match(script, /CORTEXT_ALLOW_CLANGCL_ARM=ON/);
-  assert.match(script, /class-memaccess/);
-  assert.match(script, /CORTEXT_GGML_OPENMP=OFF/);
-  assert.match(script, /CORTEXT_EMBED_AIST_MODEL=OFF/);
-  assert.match(script, /CORTEXT_FETCH_AIST_MODEL=OFF/);
+  assert.match(script, /CORTEXT_DISABLE_OPENTELEMETRY=ON/);
+  assert.match(script, /GGML_OPENMP=OFF/);
   assert.match(script, /configureArgs\.push\("-DCORTEXT_WARNINGS_AS_ERRORS=OFF", "-DCMAKE_CXX_FLAGS=\/EHsc \/DNOMINMAX"\)/);
+  assert.doesNotMatch(script, /CORTEXT_GGML_OPENMP/);
+  assert.doesNotMatch(script, /CORTEXT_EMBED_AIST_MODEL/);
+  assert.doesNotMatch(script, /CORTEXT_FETCH_AIST_MODEL/);
+  assert.doesNotMatch(script, /CORTEXT_ALLOW_CLANGCL_ARM/);
+  assert.doesNotMatch(script, /clang-cl/);
   assert.doesNotMatch(script, /CORTEXT_EMBED_VEC=OFF/);
 });
 test("every prebuild target turns GGML_NATIVE off with an explicit CPU baseline", async () => {
   const { TARGETS } = await import(path.join(root, "scripts", "prebuilds-common.mjs"));
+  assert.equal(TARGETS.length, 5);
   for (const target of TARGETS) {
     assert.ok(Array.isArray(target.ggmlCpu), `${target.packageTag} has ggmlCpu args`);
     assert.ok(target.ggmlCpu.includes("-DGGML_NATIVE=OFF"), `${target.packageTag} disables GGML_NATIVE`);
@@ -236,9 +237,16 @@ test("every prebuild target turns GGML_NATIVE off with an explicit CPU baseline"
 test("release and CI prebuild matrices fail fast instead of hanging", () => {
   const release = fs.readFileSync(path.join(root, ".github", "workflows", "release.yml"), "utf8");
   assert.match(release, /\n  build:\n    needs: resolve\n(?:    #.*\n)*    timeout-minutes: \d+\n/);
+  assert.match(release, /default: "v3\.0\.0"/);
+  assert.doesNotMatch(release, /win32-arm64|windows-11-arm|clang-cl/);
   const ci = fs.readFileSync(path.join(root, ".github", "workflows", "ci.yml"), "utf8");
   assert.match(ci, /\n  prebuild-matrix:\n(?:    #.*\n)*    timeout-minutes: \d+\n/);
-  assert.match(ci, /os: windows-11-arm/);
+  assert.match(ci, /CORE_TAG: v3\.0\.0/);
+  assert.match(ci, /CORTEXT_GEMMA2_GPU_LAYERS/);
+  assert.match(ci, /actions\/cache@v4/);
+  assert.match(ci, /os: ubuntu-24\.04/);
+  assert.match(ci, /os: macos-15/);
+  assert.doesNotMatch(ci, /win32-arm64|windows-11-arm|clang-cl|CORTEXT_AIST/);
 });
 test("CI gates strict provenance checks for v2 manifests", () => {
   const workflow = fs.readFileSync(path.join(root, ".github", "workflows", "ci.yml"), "utf8");
@@ -253,7 +261,6 @@ test("release workflow pins immutable source and uses exact non-clobbering publi
   assert.match(workflow, /core_commit/);
   assert.match(workflow, /--core-commit/);
   assert.match(workflow, /npm ci --ignore-scripts/);
-  assert.match(workflow, /Install LLVM for Windows ARM64/);
   assert.match(workflow, /persist-credentials: false/);
   assert.match(workflow, /verify-github-tag\.mjs/);
   assert.match(workflow, /environment: npm-release/);
@@ -308,7 +315,7 @@ test("release resolver rejects a tag that differs from package.json", () => {
     const result = spawnSync(process.execPath, [path.join(root, "scripts", "resolve-release.mjs")], {
       cwd: root,
       encoding: "utf8",
-      env: { ...process.env, GITHUB_OUTPUT: output, GITHUB_REF_TYPE: "branch", INPUT_TAG: "v9.9.9", INPUT_CORE_TAG: "v2.0.0" },
+      env: { ...process.env, GITHUB_OUTPUT: output, GITHUB_REF_TYPE: "branch", INPUT_TAG: "v9.9.9", INPUT_CORE_TAG: "v3.0.0" },
     });
     assert.notEqual(result.status, 0);
     assert.match(`${result.stdout}\n${result.stderr}`, /must exactly match package\.json version/);

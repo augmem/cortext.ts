@@ -29,9 +29,10 @@ export const loadNative = cjs.loadNative;
 export const platformTag = cjs.platformTag;
 export const supportedNativeTargets = cjs.supportedNativeTargets;
 export const getNativeCortext = cjs.getNativeCortext;
-export const defaultAistModelPath = cjs.defaultAistModelPath;
-export const ensureDefaultAistModelPathSync = cjs.ensureDefaultAistModelPathSync;
+export const defaultModelPath = cjs.defaultModelPath;
+export const ensureDefaultModelPathSync = cjs.ensureDefaultModelPathSync;
 export const ensureDefaultAssets = cjs.ensureDefaultAssets;
+export const mmprojModelPath = cjs.mmprojModelPath;
 export const modelCacheDir = cjs.modelCacheDir;
 
 export default cjs;

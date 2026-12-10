@@ -1,5 +1,5 @@
 import { loadNative } from "./load-native.js";
-import { ensureDefaultAistModelPathSync } from "./model-bootstrap.js";
+import { ensureDefaultModelPathSync, mmprojModelPath } from "./model-bootstrap.js";
 import type {
   ConsolidationState,
   CortextConfig,
@@ -67,7 +67,7 @@ function parseContext(json: string): CortextContext {
  * High-level Cortext engine handle.
  *
  * Wraps the N-API `NativeCortext` class with JSON parse helpers and optional
- * default AIST model path injection for non-embedded setups.
+ * default EmbeddingGemma-2 model path injection when no model env var is set.
  */
 export class Cortext {
   readonly #inner: NativeCortext;
@@ -81,14 +81,25 @@ export class Cortext {
     const Native = loadNative().NativeCortext;
     const hadModelEnv = Object.prototype.hasOwnProperty.call(
       process.env,
-      "CORTEXT_AIST_MODEL_PATH"
+      "CORTEXT_GEMMA2_MODEL_PATH"
     );
-    const previousModelEnv = process.env.CORTEXT_AIST_MODEL_PATH;
-    const defaultModel = hadModelEnv
+    const previousModelEnv = process.env.CORTEXT_GEMMA2_MODEL_PATH;
+    const hadMmprojEnv = Object.prototype.hasOwnProperty.call(
+      process.env,
+      "CORTEXT_GEMMA2_MMPROJ_PATH"
+    );
+    const previousMmprojEnv = process.env.CORTEXT_GEMMA2_MMPROJ_PATH;
+    const hasExplicitModelConfig = Boolean(
+      process.env.CORTEXT_GEMMA2_MODEL_PATH || process.env.CORTEXT_MODEL_DIR
+    );
+    const defaultModel = hasExplicitModelConfig
       ? undefined
-      : ensureDefaultAistModelPathSync();
-    if (!hadModelEnv && defaultModel) {
-      process.env.CORTEXT_AIST_MODEL_PATH = defaultModel;
+      : ensureDefaultModelPathSync();
+    if (!hasExplicitModelConfig && defaultModel) {
+      process.env.CORTEXT_GEMMA2_MODEL_PATH = defaultModel;
+      if (!process.env.CORTEXT_GEMMA2_MMPROJ_PATH) {
+        process.env.CORTEXT_GEMMA2_MMPROJ_PATH = mmprojModelPath(defaultModel);
+      }
     }
     try {
       if (typeof config === "string") {
@@ -98,9 +109,14 @@ export class Cortext {
       }
     } finally {
       if (!hadModelEnv) {
-        delete process.env.CORTEXT_AIST_MODEL_PATH;
+        delete process.env.CORTEXT_GEMMA2_MODEL_PATH;
       } else if (previousModelEnv !== undefined) {
-        process.env.CORTEXT_AIST_MODEL_PATH = previousModelEnv;
+        process.env.CORTEXT_GEMMA2_MODEL_PATH = previousModelEnv;
+      }
+      if (!hadMmprojEnv) {
+        delete process.env.CORTEXT_GEMMA2_MMPROJ_PATH;
+      } else if (previousMmprojEnv !== undefined) {
+        process.env.CORTEXT_GEMMA2_MMPROJ_PATH = previousMmprojEnv;
       }
     }
   }

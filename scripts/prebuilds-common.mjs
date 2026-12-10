@@ -6,10 +6,8 @@ import path from "node:path";
 
 // Published addons must run on any machine of their target, not just on the
 // runner that built them. ggml defaults GGML_NATIVE=ON, which compiles for the
-// build host (-march=native / -mcpu=native, MSVC FindSIMD) and, on ARM, runs
-// check_cxx_source_runs feature probes; the SVE probe never returns on Windows
-// ARM64. Every target therefore turns GGML_NATIVE off and names an explicit
-// CPU baseline instead.
+// build host (-march=native / -mcpu=native, MSVC FindSIMD). Every target
+// therefore turns GGML_NATIVE off and names an explicit CPU baseline instead.
 const X86_64_V3 = [
   "-DGGML_NATIVE=OFF",
   "-DGGML_SSE42=ON",
@@ -25,8 +23,8 @@ export const TARGETS = [
   {
     packageTag: "darwin-arm64",
     nativeTarget: "aarch64-apple-darwin",
-    toolchain: "macos-14 (CMake native)",
-    abi: "macOS 14 arm64 runner ABI",
+    toolchain: "macos-15 (CMake native)",
+    abi: "macOS 15 arm64 runner ABI",
     features: { ggml_openmp: false, embed_vec: true },
     // Apple M1 baseline: ARMv8.4-A (dotprod) with FP16 arithmetic.
     ggmlCpu: ["-DGGML_NATIVE=OFF", "-DGGML_CPU_ARM_ARCH=armv8.4-a+fp16"],
@@ -51,20 +49,10 @@ export const TARGETS = [
   {
     packageTag: "linux-x64",
     nativeTarget: "x86_64-linux-gnu",
-    toolchain: "ubuntu-22.04 (CMake native)",
-    abi: "glibc >= 2.35; ubuntu-22.04 runner ABI",
+    toolchain: "ubuntu-24.04 (CMake native)",
+    abi: "glibc >= 2.39; ubuntu-24.04 runner ABI",
     features: { ggml_openmp: false, embed_vec: true },
     ggmlCpu: X86_64_V3,
-  },
-  {
-    packageTag: "win32-arm64",
-    nativeTarget: "aarch64-windows-msvc",
-    toolchain: "windows-11-arm (CMake native)",
-    abi: "Windows 11 ARM64 runner ABI",
-    features: { ggml_openmp: false, embed_vec: true },
-    // clang-cl takes no GGML_CPU_ARM_ARCH (-march) flag; the ARMv8-A baseline
-    // matches what the native probes enabled on the windows-11-arm runner.
-    ggmlCpu: ["-DGGML_NATIVE=OFF"],
   },
   {
     packageTag: "win32-x64",
